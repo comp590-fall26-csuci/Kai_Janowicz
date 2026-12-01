@@ -1,0 +1,21 @@
+- name: Local run
+  hosts: local
+  become: true
+
+  tasks: 
+   - name: Install Curl
+     ansible.builtin.package:
+      name: curl
+      state: present
+   - name: install bun 
+     ansible.builtin.shell: | 
+      curl -fsSL https://bun.com/install | bash
+     args: 
+      executable: /bin/bash
+      creates: "{{ansible_env.HOME}}/.bun/bin/bun"
+   - name: install 
+   - name: Show End Message
+     ansible.builtin.debug:
+      msg:
+      - "Playbook is done"
+
