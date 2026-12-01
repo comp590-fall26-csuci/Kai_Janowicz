@@ -1,6 +1,5 @@
 - name: Local run
   hosts: local
-  become: true
 
   tasks: 
    - name: Install Curl
@@ -12,10 +11,54 @@
       curl -fsSL https://bun.com/install | bash
      args: 
       executable: /bin/bash
-      creates: "{{ansible_env.HOME}}/.bun/bin/bun"
-   - name: install 
-   - name: Show End Message
-     ansible.builtin.debug:
-      msg:
-      - "Playbook is done"
+      creates: "~/.bun/bin/bun"
+
+   - name: link bun 
+     ansible.builtin.file:
+      src: "~/.bun/bin/bun"
+      dest: /usr/local/bin/bun
+      state: link
+      force: true
+     become: yes
+
+   - name: install nvm
+     ansible.builtin.shell: |
+      curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.41.0/install.sh | bash
+     args:
+      executable: /bin/bash
+      creates: "~/.nvm/nvm.sh"
+   - name: install node
+     ansible.builtin.shell: |
+      export NVM_DIR="$HOME/.nvm"
+      [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
+      nvm install --lts
+     args:
+      executable: /bin/bash
+      creates: ~/.nvm/version/node
+
+   - name: install rust and cargo
+     ansible.builtin.shell: |
+      curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+     args:
+       executable: /bin/bash
+       creates: "~/.cargo/bin/rustc"
+   
+   - name: clone open-pencil repo
+     ansible.builtin.git: 
+      repo: "https://github.com/open-pencil/open-pencil.git"
+      dest: "{{playbook_dir}}/open-pencil"
+      version: "master"
+      force: false
+   - name: Bun install
+     ansible.builtin.command:
+      cmd: bun install 
+     args:
+      chdir: "{{playbook_dir}}/open-pencil"
+   - name: bun build
+     ansible.builtin.command:
+      cmd: bun run build:packages
+     args:
+      chdir: "{{playbook_dir}}/open-pencil"
+
+
 
