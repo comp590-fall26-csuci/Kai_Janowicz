@@ -54,11 +54,6 @@
       cmd: bun install 
      args:
       chdir: "{{playbook_dir}}/open-pencil"
-   - name: bun build
-     ansible.builtin.command:
-      cmd: bun run build:packages
-     args:
-      chdir: "{{playbook_dir}}/open-pencil"
 
 
 
