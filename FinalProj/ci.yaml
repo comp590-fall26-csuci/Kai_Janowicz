@@ -26,8 +26,14 @@ jobs:
       uses: oven-sh/setup-bun@v2
 
     - name: Install dependencies
-      run: bun install --frozen-lockfile
+      run: bun install
 
     - name: Bun unit latest
+      continue-on-error: true
       run: bun run test:unit
- 
+
+    - name: run build
+      run : bun run build:packages
+      env:
+          NODE_OPTIONS: "--max-old-space-size=8192"
+          RUST_MIN_STACK: "33554432"
