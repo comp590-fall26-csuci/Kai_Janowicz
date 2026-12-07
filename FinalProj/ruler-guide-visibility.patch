@@ -1,0 +1,801 @@
+From ea24b1cff1d46bb782c3789336637bba213667a5 Mon Sep 17 00:00:00 2001
+From: danilmezor <danil.zanozin@gmail.com>
+Date: Fri, 4 Dec 2026 21:04:14 +0000
+Subject: [PATCH] feat: toggle ruler guide visibility
+
+Use a document view toggle for ruler guides so the rulers can stay visible. Restore guides at their stored positions, and let hidden guides yield pointer input and snapping.
+
+Refs: open-pencil/open-pencil#2282
+---
+ desktop/generated/menu.json                   |   7 +++
+ .../core/src/canvas/renderer/overlay-pass.ts  |  12 ++--
+ packages/core/src/canvas/renderer/pipeline.ts |   1 +
+ packages/core/src/canvas/renderer/types.ts    |   2 +
+ .../core/src/editor/selection/overlays.ts     |   9 ++-
+ packages/core/src/editor/state/shared.ts      |   1 +
+ packages/core/src/editor/types.ts             |   2 +
+ packages/vue/src/canvas/guides/input.ts       |   6 +-
+ packages/vue/src/canvas/useCanvasInput.ts     |   8 +++
+ packages/vue/src/i18n/locales/ar/menu.json    |   1 +
+ packages/vue/src/i18n/locales/de/menu.json    |   1 +
+ packages/vue/src/i18n/locales/es/menu.json    |   1 +
+ packages/vue/src/i18n/locales/fr/menu.json    |   1 +
+ packages/vue/src/i18n/locales/it/menu.json    |   1 +
+ packages/vue/src/i18n/locales/ja/menu.json    |   1 +
+ packages/vue/src/i18n/locales/ko/menu.json    |   1 +
+ packages/vue/src/i18n/locales/pl/menu.json    |   1 +
+ packages/vue/src/i18n/locales/pt-br/menu.json |   1 +
+ packages/vue/src/i18n/locales/ru/menu.json    |   1 +
+ packages/vue/src/i18n/locales/zh-cn/menu.json |   1 +
+ packages/vue/src/i18n/messages/menu.ts        |   1 +
+ .../src/shared/input/snap/explicit-targets.ts |   5 +-
+ packages/vue/tests/canvas/guides.test.ts      |  21 +++++++
+ .../input/snap/explicit-targets.test.ts       |  17 ++++++
+ src/app/editor/canvas/context-selection.ts    |  29 +++++-----
+ src/app/settings/preferences/native-menu.ts   |  25 ++++----
+ src/app/shell/keyboard/registry.ts            |  10 ++++
+ src/app/shell/menu/actions/editor.ts          |   1 +
+ src/app/shell/menu/app-menu.ts                |   7 +++
+ src/app/shell/menu/schema/view.ts             |   7 +++
+ .../settings/preferences/native-menu.test.ts  |  36 ++++++++----
+ tests/e2e/canvas/ruler-visibility.spec.ts     |  54 ++++++++++++++++++
+ .../ruler-guide-restored-openpencil.png       | Bin 0 -> 336 bytes
+ 33 files changed, 230 insertions(+), 42 deletions(-)
+ create mode 100644 tests/e2e/canvas/ruler-visibility.spec.ts-snapshots/ruler-guide-restored-openpencil.png
+
+diff --git a/desktop/generated/menu.json b/desktop/generated/menu.json
+index e7fada7e6..452da11de 100644
+--- a/desktop/generated/menu.json
++++ b/desktop/generated/menu.json
+@@ -314,6 +314,13 @@
+         "checkbox": true,
+         "feature": "rulers"
+       },
++      {
++        "id": "view-ruler-guides",
++        "label": "Ruler Guides",
++        "accelerator": "Shift+G",
++        "checkbox": true,
++        "feature": "rulers"
++      },
+       {
+         "id": "view-minimap",
+         "label": "Minimap",
+diff --git a/packages/core/src/canvas/renderer/overlay-pass.ts b/packages/core/src/canvas/renderer/overlay-pass.ts
+index 8b85531a4..8ab6b0c63 100644
+--- a/packages/core/src/canvas/renderer/overlay-pass.ts
++++ b/packages/core/src/canvas/renderer/overlay-pass.ts
+@@ -196,8 +196,10 @@ export function drawOverlayPass(
+ 
+   drawFlashes(r, canvas, graph)
+   drawAIOverlays(r, canvas, graph)
+-  if (overlays.guides?.redline) drawMeasurementSegment(r, canvas, overlays.guides.redline.segment)
+-  drawGuides(r, canvas, graph, overlays.guides)
++  if (overlays.showRulerGuides !== false) {
++    if (overlays.guides?.redline) drawMeasurementSegment(r, canvas, overlays.guides.redline.segment)
++    drawGuides(r, canvas, graph, overlays.guides)
++  }
+   drawSnapGuides(r, canvas, overlays.snapGuides)
+   drawMarquee(r, canvas, overlays.marquee)
+   drawLayoutInsertIndicator(r, canvas, overlays.layoutInsertIndicator)
+@@ -221,8 +223,10 @@ export function drawChromePass(
+   overlays: RenderOverlays
+ ): void {
+   r.profiler.beginPhase('render:rulers')
+-  if (r.showRulers)
+-    drawRulers(r, canvas, graph, selectedIds, overlays.guides, overlays.rotationPreview)
++  if (r.showRulers) {
++    const guides = overlays.showRulerGuides === false ? undefined : overlays.guides
++    drawRulers(r, canvas, graph, selectedIds, guides, overlays.rotationPreview)
++  }
+   r.profiler.endPhase('render:rulers')
+   r.profiler.drawHUD(canvas, r.showRulers)
+ }
+diff --git a/packages/core/src/canvas/renderer/pipeline.ts b/packages/core/src/canvas/renderer/pipeline.ts
+index ecca8dacb..2ae6f3536 100644
+--- a/packages/core/src/canvas/renderer/pipeline.ts
++++ b/packages/core/src/canvas/renderer/pipeline.ts
+@@ -188,6 +188,7 @@ export function renderFromEditorState(
+       textEditor: textEditor as RenderOverlays['textEditor'],
+       marquee: state.marquee,
+       snapGuides: state.snapGuides,
++      showRulerGuides: state.showRulerGuides,
+       guides: state.guides,
+       rotationPreview: state.rotationPreview,
+       dropTargetId: state.dropTargetId,
+diff --git a/packages/core/src/canvas/renderer/types.ts b/packages/core/src/canvas/renderer/types.ts
+index e175ce638..cdbf034c2 100644
+--- a/packages/core/src/canvas/renderer/types.ts
++++ b/packages/core/src/canvas/renderer/types.ts
+@@ -89,6 +89,8 @@ export interface RenderOverlays {
+   textEditor?: TextEditor | null
+   marquee?: Rect | null
+   snapGuides?: SnapGuide[]
++  /** Draw ruler guides and their readouts; drawn unless false. */
++  showRulerGuides?: boolean
+   guides?: GuideOverlayState
+   rotationPreview?: RotationPreview | null
+   dropTargetId?: string | null
+diff --git a/packages/core/src/editor/selection/overlays.ts b/packages/core/src/editor/selection/overlays.ts
+index 9312143d2..58a9ebb28 100644
+--- a/packages/core/src/editor/selection/overlays.ts
++++ b/packages/core/src/editor/selection/overlays.ts
+@@ -3,7 +3,7 @@ import { isEqual } from 'es-toolkit'
+ import type { Rect, Vector } from '@open-pencil/scene-graph/primitives'
+ import type { SnapGuide } from '@open-pencil/scene-graph/snap'
+ 
+-import type { GuidePreview } from '#core/canvas/guides/types'
++import { createGuideOverlayState, type GuidePreview } from '#core/canvas/guides/types'
+ import type { ConnectorTarget } from '#core/editor/connectors/attach'
+ import type { ShapeHandleHover, EditorContext } from '#core/editor/types'
+ 
+@@ -28,6 +28,12 @@ export function createSelectionOverlayActions(ctx: EditorContext) {
+     ctx.requestRepaint()
+   }
+ 
++  function toggleRulerGuides() {
++    ctx.state.showRulerGuides = ctx.state.showRulerGuides === false
++    if (!ctx.state.showRulerGuides) ctx.state.guides = createGuideOverlayState()
++    ctx.requestRepaint()
++  }
++
+   function setGuidePreview(preview: GuidePreview | null) {
+     ctx.state.guides.preview = preview
+     ctx.requestRepaint()
+@@ -139,6 +145,7 @@ export function createSelectionOverlayActions(ctx: EditorContext) {
+     setMarquee,
+     setSnapGuides,
+     setSnapTargets,
++    toggleRulerGuides,
+     setGuidePreview,
+     setHoveredGuide,
+     setGuideRedline,
+diff --git a/packages/core/src/editor/state/shared.ts b/packages/core/src/editor/state/shared.ts
+index 7542779c4..1aab20413 100644
+--- a/packages/core/src/editor/state/shared.ts
++++ b/packages/core/src/editor/state/shared.ts
+@@ -11,6 +11,7 @@ export function createDefaultEditorSharedState(): EditorSharedState {
+     documentKind: 'design',
+     snappingPreferences: { ...DEFAULT_SNAPPING_PREFERENCES },
+     showPixelGrid: true,
++    showRulerGuides: true,
+     showSizeLabels: true,
+     gradientEdit: null,
+     blurRampEdit: null,
+diff --git a/packages/core/src/editor/types.ts b/packages/core/src/editor/types.ts
+index 72d3cc6ad..90a003714 100644
+--- a/packages/core/src/editor/types.ts
++++ b/packages/core/src/editor/types.ts
+@@ -159,6 +159,8 @@ export interface EditorSharedState {
+   snappingPreferences: SnappingPreferences
+   /** Draw the pixel grid once zoomed in far enough, as Figma's View › Pixel grid; shown unless false. */
+   showPixelGrid?: boolean
++  /** Whether the canvas shows and takes input on its ruler guides; shown unless false. */
++  showRulerGuides?: boolean
+   /** Draw the selection's width × height under it, as Figma does; shown unless false. */
+   showSizeLabels?: boolean
+   /** The gradient being edited, whose handles the canvas draws and drags. */
+diff --git a/packages/vue/src/canvas/guides/input.ts b/packages/vue/src/canvas/guides/input.ts
+index 243f49163..07fbb0489 100644
+--- a/packages/vue/src/canvas/guides/input.ts
++++ b/packages/vue/src/canvas/guides/input.ts
+@@ -41,6 +41,7 @@ export function createGuideInput({
+   }
+ 
+   function hitTest(sx: number, sy: number) {
++    if (editor.state.showRulerGuides === false) return null
+     return hitTestGuides(editor.graph, editor.state.currentPageId, viewport(), sx, sy)
+   }
+ 
+@@ -73,7 +74,7 @@ export function createGuideInput({
+   }
+ 
+   function rulerAxis(sx: number, sy: number): DragGuide['axis'] | null {
+-    if (!rulersShown()) return null
++    if (editor.state.showRulerGuides === false || !rulersShown()) return null
+     if (sx < RULER_SIZE && sy < RULER_SIZE) return null
+     if (sy < RULER_SIZE) return 'y'
+     if (sx < RULER_SIZE) return 'x'
+@@ -207,7 +208,8 @@ export function createGuideInput({
+   function deleteSelected(event: KeyboardEvent): boolean {
+     if (event.code !== 'Delete' && event.code !== 'Backspace') return false
+     const selected = editor.state.guides.selected
+-    if (!selected || editor.state.editingTextId) return false
++    if (!selected || editor.state.showRulerGuides === false || editor.state.editingTextId)
++      return false
+     if (!editor.removeGuide(selected.ownerId, selected.guideId)) return false
+     editor.setSelectedGuide(null)
+     event.preventDefault()
+diff --git a/packages/vue/src/canvas/useCanvasInput.ts b/packages/vue/src/canvas/useCanvasInput.ts
+index f43632622..d84f621ed 100644
+--- a/packages/vue/src/canvas/useCanvasInput.ts
++++ b/packages/vue/src/canvas/useCanvasInput.ts
+@@ -371,6 +371,14 @@ export function useCanvasInput(
+     clearTransientInteractionFeedback()
+   }
+ 
++  watch(
++    () => editor.state.showRulerGuides,
++    (shown) => {
++      if (shown === false && drag.value?.type === 'guide') cancelPointerInteraction()
++      else if (!drag.value) refreshMeasurement()
++    }
++  )
++
+   function onPointerDown(e: PointerEvent) {
+     if (e.pointerType !== 'mouse' || e.button !== 0) return
+     canvasRef.value?.setPointerCapture(e.pointerId)
+diff --git a/packages/vue/src/i18n/locales/ar/menu.json b/packages/vue/src/i18n/locales/ar/menu.json
+index f96159907..2185f8998 100644
+--- a/packages/vue/src/i18n/locales/ar/menu.json
++++ b/packages/vue/src/i18n/locales/ar/menu.json
+@@ -53,6 +53,7 @@
+   "variables": "المتغيّرات…",
+   "insertIcon": "إدراج أيقونة…",
+   "rulers": "المساطر",
++  "rulerGuides": "أدلة المسطرة",
+   "minimap": "الخريطة المصغرة",
+   "hideMinimap": "إخفاء الخريطة المصغرة",
+   "pixelGrid": "شبكة البكسل",
+diff --git a/packages/vue/src/i18n/locales/de/menu.json b/packages/vue/src/i18n/locales/de/menu.json
+index 5a8b7d2fc..f421cba67 100644
+--- a/packages/vue/src/i18n/locales/de/menu.json
++++ b/packages/vue/src/i18n/locales/de/menu.json
+@@ -82,6 +82,7 @@
+   "snapToPixelGrid": "Am Pixelraster ausrichten",
+   "renameSelection": "Auswahl umbenennen…",
+   "rulers": "Lineale",
++  "rulerGuides": "Hilfslinien",
+   "minimap": "Minikarte",
+   "hideMinimap": "Minikarte ausblenden",
+   "pixelGrid": "Pixelraster",
+diff --git a/packages/vue/src/i18n/locales/es/menu.json b/packages/vue/src/i18n/locales/es/menu.json
+index 0ab498d45..74e29f771 100644
+--- a/packages/vue/src/i18n/locales/es/menu.json
++++ b/packages/vue/src/i18n/locales/es/menu.json
+@@ -82,6 +82,7 @@
+   "snapToPixelGrid": "Ajustar a la cuadrícula de píxeles",
+   "renameSelection": "Renombrar selección…",
+   "rulers": "Reglas",
++  "rulerGuides": "Guías de regla",
+   "minimap": "Minimapa",
+   "hideMinimap": "Ocultar minimapa",
+   "pixelGrid": "Cuadrícula de píxeles",
+diff --git a/packages/vue/src/i18n/locales/fr/menu.json b/packages/vue/src/i18n/locales/fr/menu.json
+index aae5c6118..79ef8d27f 100644
+--- a/packages/vue/src/i18n/locales/fr/menu.json
++++ b/packages/vue/src/i18n/locales/fr/menu.json
+@@ -82,6 +82,7 @@
+   "snapToPixelGrid": "Aligner sur la grille de pixels",
+   "renameSelection": "Renommer la sélection…",
+   "rulers": "Règles",
++  "rulerGuides": "Repères de règle",
+   "minimap": "Minicarte",
+   "hideMinimap": "Masquer la minicarte",
+   "pixelGrid": "Grille de pixels",
+diff --git a/packages/vue/src/i18n/locales/it/menu.json b/packages/vue/src/i18n/locales/it/menu.json
+index eecc4438c..173a3c241 100644
+--- a/packages/vue/src/i18n/locales/it/menu.json
++++ b/packages/vue/src/i18n/locales/it/menu.json
+@@ -82,6 +82,7 @@
+   "snapToPixelGrid": "Aggancia alla griglia di pixel",
+   "renameSelection": "Rinomina selezione…",
+   "rulers": "Righelli",
++  "rulerGuides": "Guide del righello",
+   "minimap": "Minimappa",
+   "hideMinimap": "Nascondi minimappa",
+   "pixelGrid": "Griglia di pixel",
+diff --git a/packages/vue/src/i18n/locales/ja/menu.json b/packages/vue/src/i18n/locales/ja/menu.json
+index 17b858b3f..483bbadf7 100644
+--- a/packages/vue/src/i18n/locales/ja/menu.json
++++ b/packages/vue/src/i18n/locales/ja/menu.json
+@@ -82,6 +82,7 @@
+   "snapToPixelGrid": "ピクセルグリッドにスナップ",
+   "renameSelection": "選択範囲の名前を変更…",
+   "rulers": "ルーラー",
++  "rulerGuides": "ルーラーガイド",
+   "minimap": "ミニマップ",
+   "hideMinimap": "ミニマップを隠す",
+   "pixelGrid": "ピクセルグリッド",
+diff --git a/packages/vue/src/i18n/locales/ko/menu.json b/packages/vue/src/i18n/locales/ko/menu.json
+index ab0169633..cf6c36664 100644
+--- a/packages/vue/src/i18n/locales/ko/menu.json
++++ b/packages/vue/src/i18n/locales/ko/menu.json
+@@ -53,6 +53,7 @@
+   "variables": "변수…",
+   "insertIcon": "아이콘 삽입…",
+   "rulers": "눈금자",
++  "rulerGuides": "눈금자 가이드",
+   "minimap": "미니맵",
+   "hideMinimap": "미니맵 숨기기",
+   "pixelGrid": "픽셀 그리드",
+diff --git a/packages/vue/src/i18n/locales/pl/menu.json b/packages/vue/src/i18n/locales/pl/menu.json
+index 6c66464bb..8aac51fcc 100644
+--- a/packages/vue/src/i18n/locales/pl/menu.json
++++ b/packages/vue/src/i18n/locales/pl/menu.json
+@@ -82,6 +82,7 @@
+   "snapToPixelGrid": "Przyciągaj do siatki pikseli",
+   "renameSelection": "Zmień nazwę zaznaczenia…",
+   "rulers": "Linijki",
++  "rulerGuides": "Prowadnice linijki",
+   "minimap": "Minimapa",
+   "hideMinimap": "Ukryj minimapę",
+   "pixelGrid": "Siatka pikseli",
+diff --git a/packages/vue/src/i18n/locales/pt-br/menu.json b/packages/vue/src/i18n/locales/pt-br/menu.json
+index ab6a36ab4..bff9cc597 100644
+--- a/packages/vue/src/i18n/locales/pt-br/menu.json
++++ b/packages/vue/src/i18n/locales/pt-br/menu.json
+@@ -52,6 +52,7 @@
+   "variables": "Variáveis…",
+   "insertIcon": "Inserir ícone…",
+   "rulers": "Réguas",
++  "rulerGuides": "Guias de régua",
+   "minimap": "Minimapa",
+   "hideMinimap": "Ocultar minimapa",
+   "pixelGrid": "Grade de pixels",
+diff --git a/packages/vue/src/i18n/locales/ru/menu.json b/packages/vue/src/i18n/locales/ru/menu.json
+index c62700dfe..2741ddfb4 100644
+--- a/packages/vue/src/i18n/locales/ru/menu.json
++++ b/packages/vue/src/i18n/locales/ru/menu.json
+@@ -82,6 +82,7 @@
+   "snapToPixelGrid": "Привязка к пиксельной сетке",
+   "renameSelection": "Переименовать выделение…",
+   "rulers": "Линейки",
++  "rulerGuides": "Направляющие",
+   "minimap": "Мини-карта",
+   "hideMinimap": "Скрыть мини-карту",
+   "pixelGrid": "Пиксельная сетка",
+diff --git a/packages/vue/src/i18n/locales/zh-cn/menu.json b/packages/vue/src/i18n/locales/zh-cn/menu.json
+index 2a1cecbea..b45e19d9e 100644
+--- a/packages/vue/src/i18n/locales/zh-cn/menu.json
++++ b/packages/vue/src/i18n/locales/zh-cn/menu.json
+@@ -82,6 +82,7 @@
+   "snapToPixelGrid": "吸附到像素网格",
+   "renameSelection": "重命名所选内容…",
+   "rulers": "标尺",
++  "rulerGuides": "标尺参考线",
+   "minimap": "小地图",
+   "hideMinimap": "隐藏小地图",
+   "pixelGrid": "像素网格",
+diff --git a/packages/vue/src/i18n/messages/menu.ts b/packages/vue/src/i18n/messages/menu.ts
+index c37492ece..6bf58304f 100644
+--- a/packages/vue/src/i18n/messages/menu.ts
++++ b/packages/vue/src/i18n/messages/menu.ts
+@@ -56,6 +56,7 @@ export const menuMessageDefaults = {
+   variables: 'Variables…',
+   insertIcon: 'Insert Icon…',
+   rulers: 'Rulers',
++  rulerGuides: 'Ruler Guides',
+   minimap: 'Minimap',
+   hideMinimap: 'Hide minimap',
+   pixelGrid: 'Pixel grid',
+diff --git a/packages/vue/src/shared/input/snap/explicit-targets.ts b/packages/vue/src/shared/input/snap/explicit-targets.ts
+index 2e8a3d427..afab2867b 100644
+--- a/packages/vue/src/shared/input/snap/explicit-targets.ts
++++ b/packages/vue/src/shared/input/snap/explicit-targets.ts
+@@ -69,9 +69,10 @@ function frameGuideTargets(parent: SceneNode, editor: Editor): ExplicitSnapTarge
+ 
+ export function explicitSnapTargets(parentId: string | null | undefined, editor: Editor) {
+   const parent = parentId ? editor.graph.getNode(parentId) : undefined
++  const rulerGuides = editor.state.showRulerGuides !== false
+   return [
+-    ...pageGuideTargets(editor),
+-    ...(parent && parent.type !== 'CANVAS' ? frameGuideTargets(parent, editor) : []),
++    ...(rulerGuides ? pageGuideTargets(editor) : []),
++    ...(rulerGuides && parent && parent.type !== 'CANVAS' ? frameGuideTargets(parent, editor) : []),
+     ...(parent && !editor.isTopLevel(parent.id) ? layoutGuideTargets(parent, editor) : [])
+   ]
+ }
+diff --git a/packages/vue/tests/canvas/guides.test.ts b/packages/vue/tests/canvas/guides.test.ts
+index 5fc79e0ac..1b78f8716 100644
+--- a/packages/vue/tests/canvas/guides.test.ts
++++ b/packages/vue/tests/canvas/guides.test.ts
+@@ -121,6 +121,27 @@ describe('guide canvas input', () => {
+     expect(editor.graph.getNode(nested.id)?.guides).toEqual([])
+   })
+ 
++  test('hidden guides yield pointer input and return at their saved positions', () => {
++    const { editor, input } = setup()
++    const pageId = editor.state.currentPageId
++    const guideId = expectDefined(editor.addGuide(pageId, 'x', 100), 'guide id')
++    expect(input.tryStartExisting(100, 150)).toBe(true)
++    expect(editor.state.guides.selected).toEqual({ ownerId: pageId, guideId })
++
++    editor.toggleRulerGuides()
++
++    expect(editor.state.guides.selected).toBeNull()
++    expect(input.updateHover(100, 150)).toBeNull()
++    expect(input.tryStartExisting(100, 150)).toBe(false)
++    expect(input.tryStartFromRuler(100, 5, 100, 5)).toBe(false)
++    expect(editor.graph.getNode(pageId)?.guides).toEqual([
++      { id: guideId, axis: 'x', position: 100 }
++    ])
++
++    editor.toggleRulerGuides()
++    expect(input.updateHover(100, 150)).toBe('ew-resize')
++  })
++
+   test('ruler hover takes precedence over an intersecting existing guide', () => {
+     const { editor, input } = setup()
+     editor.addGuide(editor.state.currentPageId, 'x', 100)
+diff --git a/packages/vue/tests/shared/input/snap/explicit-targets.test.ts b/packages/vue/tests/shared/input/snap/explicit-targets.test.ts
+index 566519ec6..6dedc7482 100644
+--- a/packages/vue/tests/shared/input/snap/explicit-targets.test.ts
++++ b/packages/vue/tests/shared/input/snap/explicit-targets.test.ts
+@@ -40,6 +40,23 @@ describe('explicit snap targets', () => {
+     expect(result.guides[0]).toMatchObject({ kind: 'canvas-guide', position: 102.5 })
+   })
+ 
++  test('hiding ruler guides skips page and frame guides when snapping', () => {
++    const editor = pageWithGuide(100, 'X')
++    const pageId = editor.state.currentPageId
++    const frame = editor.graph.createNode('FRAME', pageId, { width: 200, height: 200 })
++    editor.addGuide(frame.id, 'y', 60)
++    const shown = explicitSnapTargets(frame.id, editor)
++    expect(shown.map(({ kind, axis, position }) => ({ kind, axis, position }))).toEqual([
++      { kind: 'canvas-guide', axis: 'x', position: 100 },
++      { kind: 'canvas-guide', axis: 'y', position: 60 }
++    ])
++
++    editor.toggleRulerGuides()
++    expect(explicitSnapTargets(frame.id, editor)).toEqual([])
++    editor.toggleRulerGuides()
++    expect(explicitSnapTargets(frame.id, editor)).toEqual(shown)
++  })
++
+   test('geometry targets outrank canvas guides, objects, and pixels', () => {
+     const editor = pageWithGuide(102.5, 'X')
+     const pageId = editor.state.currentPageId
+diff --git a/src/app/editor/canvas/context-selection.ts b/src/app/editor/canvas/context-selection.ts
+index 2ef873c39..b28d040c6 100644
+--- a/src/app/editor/canvas/context-selection.ts
++++ b/src/app/editor/canvas/context-selection.ts
+@@ -24,19 +24,22 @@ export function createCanvasContextSelection(
+     const rect = canvas.getBoundingClientRect()
+     const sx = event.clientX - rect.left
+     const sy = event.clientY - rect.top
+-    const guide = hitTestGuides(
+-      store.graph,
+-      store.state.currentPageId,
+-      {
+-        panX: store.state.panX,
+-        panY: store.state.panY,
+-        zoom: store.state.zoom,
+-        width: rect.width,
+-        height: rect.height
+-      },
+-      sx,
+-      sy
+-    )
++    const guide =
++      store.state.showRulerGuides === false
++        ? null
++        : hitTestGuides(
++            store.graph,
++            store.state.currentPageId,
++            {
++              panX: store.state.panX,
++              panY: store.state.panY,
++              zoom: store.state.zoom,
++              width: rect.width,
++              height: rect.height
++            },
++            sx,
++            sy
++          )
+     if (guide) {
+       store.setSelectedGuide({ ownerId: guide.ownerId, guideId: guide.guideId })
+       contextTarget.value = 'guide'
+diff --git a/src/app/settings/preferences/native-menu.ts b/src/app/settings/preferences/native-menu.ts
+index a1ce426b4..c1f297bae 100644
+--- a/src/app/settings/preferences/native-menu.ts
++++ b/src/app/settings/preferences/native-menu.ts
+@@ -9,6 +9,7 @@ export const DESIGN_ISSUES_MENU_ID = 'view-design-issues'
+ export const COMMENTS_MENU_ID = 'view-comments'
+ export const MINIMAP_MENU_ID = 'view-minimap'
+ export const RULERS_MENU_ID = 'view-rulers'
++export const RULER_GUIDES_MENU_ID = 'view-ruler-guides'
+ export const PIXEL_GRID_MENU_ID = 'view-pixel-grid'
+ 
+ const SNAPPING_MENU_IDS = {
+@@ -34,44 +35,48 @@ export async function syncNativeDesignIssuesMenu(showOnCanvas: boolean): Promise
+   await invoke('set_native_menu_checked', { id: DESIGN_ISSUES_MENU_ID, checked: showOnCanvas })
+ }
+ 
+-/**
+- * View → Rulers and View → Pixel Grid, which their keys and the zoom menu also toggle; on Linux
+- * those keys never reach the native menu (`desktop/src/menu/mod.rs`), so it learns of them here.
+- */
++/** The native menu follows these overlays even when a browser shortcut or the zoom menu toggles them. */
+ export async function syncNativeCanvasViewMenu(view: {
+   rulers: boolean
++  rulerGuides: boolean
+   pixelGrid: boolean
+ }): Promise<void> {
+   if (!isTauri()) return
+   await Promise.all([
+     invoke('set_native_menu_checked', { id: RULERS_MENU_ID, checked: view.rulers }),
++    invoke('set_native_menu_checked', { id: RULER_GUIDES_MENU_ID, checked: view.rulerGuides }),
+     invoke('set_native_menu_checked', { id: PIXEL_GRID_MENU_ID, checked: view.pixelGrid })
+   ])
+ }
+ 
+ /** What {@link followNativeCanvasViewMenu} reads of a document. */
+ interface CanvasViewSource {
+-  state: { showRulers: boolean; showPixelGrid?: boolean }
++  state: { showRulers: boolean; showRulerGuides?: boolean; showPixelGrid?: boolean }
+ }
+ 
+ /**
+- * Keeps View → Rulers and View → Pixel Grid checked as the active document shows them, whatever
+- * toggled them and when another document becomes active. Each sync waits for the one before it,
+- * so the menu ends on the latest state however its calls are answered.
++ * Keeps the native canvas overlay checkboxes in step with the active document. Each sync waits
++ * for the one before it, so the menu ends on the latest state however its calls are answered.
+  */
+ export function followNativeCanvasViewMenu(store: Ref<CanvasViewSource | undefined>): () => void {
+   let pending: Promise<void> = Promise.resolve()
+   return watch(
+     () => {
+       const state = store.value?.state
+-      return state ? { rulers: state.showRulers, pixelGrid: state.showPixelGrid !== false } : null
++      return state
++        ? {
++            rulers: state.showRulers,
++            rulerGuides: state.showRulerGuides !== false,
++            pixelGrid: state.showPixelGrid !== false
++          }
++        : null
+     },
+     (view) => {
+       if (!view) return
+       pending = pending
+         .then(() => syncNativeCanvasViewMenu(view))
+         .catch((error: unknown) => {
+-          console.error('[Menu] Failed to synchronize the native rulers and pixel grid:', error)
++          console.error('[Menu] Failed to synchronize the native canvas view menu:', error)
+         })
+     },
+     { immediate: true, deep: true }
+diff --git a/src/app/shell/keyboard/registry.ts b/src/app/shell/keyboard/registry.ts
+index 2b9fee193..ba616ffa6 100644
+--- a/src/app/shell/keyboard/registry.ts
++++ b/src/app/shell/keyboard/registry.ts
+@@ -10,6 +10,7 @@ import { requestRenameSelection } from '@/app/editor/selection/rename-dialog'
+ import { openSettingsDialog } from '@/app/settings/dialog'
+ import { setSnappingPreference } from '@/app/settings/preferences/apply'
+ import type { KeyboardShortcutOptions } from '@/app/shell/keyboard/types'
++import { menuFeatureAvailable } from '@/app/shell/menu/features'
+ import { createSaveMenuActions } from '@/app/shell/menu/save-actions'
+ import { appMenuShortcut } from '@/app/shell/menu/shortcut'
+ 
+@@ -70,6 +71,15 @@ export function appShortcuts(options: KeyboardShortcutOptions): EditorShortcut[]
+         store.requestRepaint()
+       }
+     },
++    {
++      id: 'toggle-ruler-guides',
++      keys: menuKeys('view-ruler-guides'),
++      run: () => {
++        if (!menuFeatureAvailable('rulers')) return false
++        store.toggleRulerGuides()
++        return true
++      }
++    },
+     {
+       id: 'toggle-multiplayer-cursors',
+       keys: menuKeys('view-multiplayer-cursors'),
+diff --git a/src/app/shell/menu/actions/editor.ts b/src/app/shell/menu/actions/editor.ts
+index 25f391f2f..dc3971d10 100644
+--- a/src/app/shell/menu/actions/editor.ts
++++ b/src/app/shell/menu/actions/editor.ts
+@@ -78,6 +78,7 @@ export function createSharedEditorMenuActions(
+       store.state.showRulers = !store.state.showRulers
+       store.requestRepaint()
+     },
++    'view-ruler-guides': () => store.toggleRulerGuides(),
+     'view-pixel-grid': () => {
+       store.state.showPixelGrid = store.state.showPixelGrid === false
+       store.requestRepaint()
+diff --git a/src/app/shell/menu/app-menu.ts b/src/app/shell/menu/app-menu.ts
+index 552943924..c725dd417 100644
+--- a/src/app/shell/menu/app-menu.ts
++++ b/src/app/shell/menu/app-menu.ts
+@@ -141,6 +141,7 @@ export function useAppMenu() {
+     variables: 'variables',
+     'insert-icon': 'insertIcon',
+     'view-rulers': 'rulers',
++    'view-ruler-guides': 'rulerGuides',
+     'view-pixel-grid': 'pixelGrid',
+     'view-multiplayer-cursors': 'multiplayerCursors',
+     'view-design-issues': 'designIssues',
+@@ -215,6 +216,8 @@ export function useAppMenu() {
+         return store.renderer?.profiler.hudVisible ?? false
+       case 'view-rulers':
+         return store.state.showRulers
++      case 'view-ruler-guides':
++        return store.state.showRulerGuides !== false
+       case 'view-pixel-grid':
+         return store.state.showPixelGrid !== false
+       case 'view-multiplayer-cursors':
+@@ -254,6 +257,10 @@ export function useAppMenu() {
+         return (value: boolean) => {
+           if (store.state.showRulers !== value) itemAction(item)?.()
+         }
++      case 'view-ruler-guides':
++        return (value: boolean) => {
++          if ((store.state.showRulerGuides !== false) !== value) itemAction(item)?.()
++        }
+       case 'view-pixel-grid':
+         return (value: boolean) => {
+           if ((store.state.showPixelGrid !== false) !== value) itemAction(item)?.()
+diff --git a/src/app/shell/menu/schema/view.ts b/src/app/shell/menu/schema/view.ts
+index 3acdd909f..5f5886152 100644
+--- a/src/app/shell/menu/schema/view.ts
++++ b/src/app/shell/menu/schema/view.ts
+@@ -72,6 +72,13 @@ export const VIEW_MENU: AppMenuGroupSchema = {
+       checkbox: true,
+       shortcut: 'Shift+R'
+     },
++    {
++      id: 'view-ruler-guides',
++      feature: 'rulers',
++      label: 'Ruler Guides',
++      checkbox: true,
++      shortcut: 'Shift+G'
++    },
+     {
+       id: 'view-minimap',
+       feature: 'minimap',
+diff --git a/tests/app/settings/preferences/native-menu.test.ts b/tests/app/settings/preferences/native-menu.test.ts
+index 8de0a3ba3..4a80d00ca 100644
+--- a/tests/app/settings/preferences/native-menu.test.ts
++++ b/tests/app/settings/preferences/native-menu.test.ts
+@@ -16,11 +16,11 @@ async function settle() {
+   })
+ }
+ 
+-function documentShowing(showRulers: boolean, showPixelGrid?: boolean) {
+-  return { state: shallowReactive({ showRulers, showPixelGrid }) }
++function documentShowing(showRulers: boolean, showPixelGrid?: boolean, showRulerGuides?: boolean) {
++  return { state: shallowReactive({ showRulers, showPixelGrid, showRulerGuides }) }
+ }
+ 
+-test('the native Rulers and Pixel Grid items follow the active document', async () => {
++test('the native canvas overlay items follow the active document', async () => {
+   const checked = new Map<string, boolean>()
+   await mockTauriIPC((command, args) => {
+     expect(command).toBe('set_native_menu_checked')
+@@ -31,17 +31,29 @@ test('the native Rulers and Pixel Grid items follow the active document', async
+   const active = shallowRef<ReturnType<typeof documentShowing> | undefined>(first)
+   const stop = followNativeCanvasViewMenu(active)
+   await settle()
+-  expect(Object.fromEntries(checked)).toEqual({ 'view-rulers': true, 'view-pixel-grid': true })
++  expect(Object.fromEntries(checked)).toEqual({
++    'view-rulers': true,
++    'view-ruler-guides': true,
++    'view-pixel-grid': true
++  })
+ 
+   // A key or the zoom menu toggles the document's state, not the native item.
+-  first.state.showRulers = false
++  first.state.showRulerGuides = false
+   first.state.showPixelGrid = false
+   await settle()
+-  expect(Object.fromEntries(checked)).toEqual({ 'view-rulers': false, 'view-pixel-grid': false })
++  expect(Object.fromEntries(checked)).toEqual({
++    'view-rulers': true,
++    'view-ruler-guides': false,
++    'view-pixel-grid': false
++  })
+ 
+   active.value = documentShowing(true, true)
+   await settle()
+-  expect(Object.fromEntries(checked)).toEqual({ 'view-rulers': true, 'view-pixel-grid': true })
++  expect(Object.fromEntries(checked)).toEqual({
++    'view-rulers': true,
++    'view-ruler-guides': true,
++    'view-pixel-grid': true
++  })
+   stop()
+ })
+ 
+@@ -63,14 +75,18 @@ test('the native items end on the latest state however their calls are answered'
+   await nextTick()
+   shown.state.showRulers = false
+   await nextTick()
+-  // The second sync waits for the first, so only the first pair has been sent.
+-  expect(answers).toHaveLength(2)
++  // The second sync waits for the first, so only the first batch has been sent.
++  expect(answers).toHaveLength(3)
+ 
+   // Answering the calls in reverse order still cannot leave the earlier value behind.
+   while (answers.length > 0) {
+     answers.pop()?.()
+     await settle()
+   }
+-  expect(Object.fromEntries(checked)).toEqual({ 'view-rulers': false, 'view-pixel-grid': true })
++  expect(Object.fromEntries(checked)).toEqual({
++    'view-rulers': false,
++    'view-ruler-guides': true,
++    'view-pixel-grid': true
++  })
+   stop()
+ })
+diff --git a/tests/e2e/canvas/ruler-visibility.spec.ts b/tests/e2e/canvas/ruler-visibility.spec.ts
+index b6bd0da51..06dbc6dfa 100644
+--- a/tests/e2e/canvas/ruler-visibility.spec.ts
++++ b/tests/e2e/canvas/ruler-visibility.spec.ts
+@@ -25,3 +25,57 @@ for (const suppressed of [false, true]) {
+     canvas.assertNoErrors()
+   })
+ }
++
++test('View and the shortcut toggle ruler guides independently of rulers', async ({
++  page
++}, testInfo) => {
++  await page.goto('/?test')
++  const canvas = new CanvasHelper(page)
++  await canvas.waitForInit()
++  await canvas.setView({ panX: 0, panY: 0, zoom: 1 })
++  await page.mouse.move(0, 0)
++  const initial = await canvas.screenshotCanvasRegion(300, 240)
++
++  const guide = await page.evaluate(() => {
++    const store = window.openPencil?.getStore?.()
++    if (!store) throw new Error('OpenPencil store not initialized')
++    return store.addGuide(store.state.currentPageId, 'x', 100)
++  })
++  expect(guide).toBeTruthy()
++  await canvas.waitForRender()
++  const shown = await canvas.screenshotCanvasRegion(300, 240)
++  expect(shown.equals(initial)).toBe(false)
++
++  const viewMenu = page.getByRole('menuitem', { name: 'View', exact: true })
++  const toggle = page.getByRole('menuitemcheckbox', { name: /^Ruler Guides\b/ })
++  await viewMenu.click()
++  await expect(toggle).toHaveAttribute('aria-checked', 'true')
++  await toggle.click()
++  await page.mouse.move(0, 0)
++  await canvas.waitForRender()
++  expect((await canvas.screenshotCanvasRegion(300, 240)).equals(initial)).toBe(true)
++
++  await viewMenu.click()
++  await expect(toggle).toHaveAttribute('aria-checked', 'false')
++  await page.keyboard.press('Escape')
++  await expect(toggle).toBeHidden()
++  await page.getByTestId('canvas-element').focus()
++  await page.keyboard.press('Shift+KeyG')
++  await expect
++    .poll(() => page.evaluate(() => window.openPencil?.getStore?.().state.showRulerGuides))
++    .toBe(true)
++  await page.mouse.move(0, 0)
++  await canvas.waitForRender()
++  expect((await canvas.screenshotCanvasRegion(300, 240)).equals(shown)).toBe(true)
++
++  // A crop away from the ruler text is shared across operating systems.
++  const bounds = await canvas.canvas.boundingBox()
++  if (!bounds) throw new Error('Canvas bounds unavailable')
++  testInfo.snapshotSuffix = ''
++  expect(
++    await page.screenshot({
++      clip: { x: bounds.x + 80, y: bounds.y + 60, width: 40, height: 100 }
++    })
++  ).toMatchSnapshot('ruler-guide-restored.png', { maxDiffPixels: 0 })
++  canvas.assertNoErrors()
++})
+diff --git a/tests/e2e/canvas/ruler-visibility.spec.ts-snapshots/ruler-guide-restored-openpencil.png b/tests/e2e/canvas/ruler-visibility.spec.ts-snapshots/ruler-guide-restored-openpencil.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..fd1c4e177a868bd6efe05634bbe4236074294b1d
+GIT binary patch
+literal 336
+zcmeAS@N?(olHy`uVBq!ia0vp^0YH3$g9%7}aQk?Lfq{|L)5S5QV$PfMih>Oe3=9Y5
+z+jvS;m}l{n9NB+dkg@R1s?FQaSsvg1F1fzidi}?>segJNS{*KJd(CrQa-DHZ`i^r2
+sbBDZu956Wk|JS@C{R+rn0|f{(gKrIcQSshCxj+#HPgg&ebxsLQ06yfIivR!s
+
+literal 0
+HcmV?d00001
+
+-- 
+2.47.3
+
