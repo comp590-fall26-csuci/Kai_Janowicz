@@ -1,9 +1,0 @@
-I used the following file set up to get local we version going
-https://github.com/open-pencil/open-pencil/blob/master/CONTRIBUTING.md
-
-Pre reqs
-Bun installed
-Rust installed
-nvm install 
-node.js install through nvm 
-

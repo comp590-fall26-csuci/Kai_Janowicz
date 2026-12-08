@@ -1,0 +1,20 @@
+I used the following file set up to get local web version going
+https://github.com/open-pencil/open-pencil/blob/master/CONTRIBUTING.md
+
+Pre reqs
+Bun installed
+Rust installed
+nvm install 
+node.js install through nvm 
+
+Major Issues:
+
+# When building the software with bun run build:packages had to allow Node to use more memory to get past a memory segmentation fault.
+(NODE_OPTIONS: "--max-old-space-size=8192")
+# Needed to ensure that the NODE version was 22 or higher as that one came with TypeSrcipt processing. 
+
+
+FOLDER SETUP:
+ci.yaml: action file for gitea
+makedev.yaml: installs everything for development on open-pencil including the repo
+L7playbook: Establishes local gitea and runner. (User will then have to set up mirror to open-pencil)
