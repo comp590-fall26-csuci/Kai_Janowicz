@@ -1,0 +1,7 @@
+runner:
+  capacity: 1
+  labels:
+    - ubuntu-latest:docker://docker.io/library/node:22.23.3-bookworm@sha256:69a5713e7f4997e96d579aafd78734810e0dac0dd5ee4621d72c27a2891a4088
+container:
+  network: comp590-gitea
+  docker_host: '-'
