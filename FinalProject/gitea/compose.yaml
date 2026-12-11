@@ -1,0 +1,44 @@
+name: comp590-gitea
+services:
+  gitea:
+    image: docker.gitea.com/gitea:28.4.0@sha256:aa90e8f00b755b0d665214ab9c14447ea44d3190dbe6b6d0cb46cd9c4f55d309
+    restart: unless-stopped
+    environment:
+      GITEA__database__DB_TYPE: sqlite3
+      GITEA__server__DOMAIN: gitea
+      GITEA__server__HTTP_PORT: '3130'
+      GITEA__server__ROOT_URL: http://gitea:3130/
+      GITEA__server__LOCAL_ROOT_URL: http://127.0.0.1:3130/
+      GITEA__server__DISABLE_SSH: 'true'
+      GITEA__security__INSTALL_LOCK: 'true'
+      GITEA__service__DISABLE_REGISTRATION: 'true'
+      GITEA__actions__ENABLED: 'true'
+      GITEA__actions__DEFAULT_ACTIONS_URL: github
+    ports:
+      - '127.0.0.1:3130:3130'
+    networks: [lab]
+    volumes:
+      - gitea-data:/data
+
+  runner:
+    image: docker.io/gitea/runner:6.1.0@sha256:09501115b020db95120141bd79ef51fb310f18ef6190f082f8b48a6170c08a2e
+    restart: unless-stopped
+    environment:
+      CONFIG_FILE: /config.yaml
+      GITEA_INSTANCE_URL: http://gitea:3130/
+      GITEA_RUNNER_NAME: abrabox-comp590
+      GITEA_RUNNER_REGISTRATION_TOKEN_FILE: /run/secrets/runner-token
+    networks: [lab]
+    volumes:
+      - runner-data:/data
+      - ./runner.yaml:/config.yaml:ro
+      - ./state/runner-token:/run/secrets/runner-token:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+
+networks:
+  lab:
+    name: comp590-gitea
+
+volumes:
+  gitea-data:
+  runner-data:

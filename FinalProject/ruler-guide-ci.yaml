@@ -1,0 +1,53 @@
+name: C/C++ CI
+
+on:
+  pull_request:
+    branches: [makerunnner]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      CI: 'true'
+      NODE_OPTIONS: --max-old-space-size=8192
+      RUST_MIN_STACK: '33554432'
+      GIT_LFS_SKIP_SMUDGE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.3'
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@1.98.1
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+      - name: Get the bundled demo document
+        run: |
+          if ! git lfs version >/dev/null 2>&1; then
+            apt-get update
+            apt-get install -y --no-install-recommends git-lfs
+          fi
+          git -c lfs.url=https://github.com/open-pencil/open-pencil.git/info/lfs lfs pull --include=public/demo.fig
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Build packages
+        run: bun run build:packages
+      - name: Build the web editor
+        run: bun x --no-install vite build
+      - name: Test ruler guides and menu state
+        run: >-
+          bun test packages/core/tests/canvas/guides packages/core/tests/editor/guides.test.ts
+          packages/vue/tests/canvas/guides.test.ts packages/vue/tests/shared/input/snap/explicit-targets.test.ts
+          tests/app/settings/preferences/native-menu.test.ts tests/app/shell/menu/schema.test.ts
+          tests/app/shell/keyboard/registry.test.ts
+      - name: Install Chromium and its libraries
+        run: bun x --no-install playwright install --with-deps chromium
+      - name: Run the editor and test ruler visibility
+        run: bun run test tests/e2e/canvas/ruler-visibility.spec.ts
